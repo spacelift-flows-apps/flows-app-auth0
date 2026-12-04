@@ -30,7 +30,7 @@ export const deleteUser: AppBlock = {
         },
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { ignoreNotFound } = input.event.inputConfig;
         const userId = String(input.event.inputConfig.userId).trim();
 

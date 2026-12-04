@@ -103,7 +103,7 @@ export async function suggestRoles(input: {
   app: AppContext;
   searchPhrase?: string;
 }) {
-  const config = getAuth0Config(input.app.config);
+  const config = getAuth0Config(input.app);
   const roles = await cached(`roles:${config.domain}`, async () => {
     const { items } = await paginateByPage<any>(config, {
       path: "/roles",
@@ -128,7 +128,7 @@ export async function suggestGroups(input: {
   app: AppContext;
   searchPhrase?: string;
 }) {
-  const config = getAuth0Config(input.app.config);
+  const config = getAuth0Config(input.app);
   const groups = await cached(`groups:${config.domain}`, async () =>
     paginateByCheckpoint<any>(config, {
       path: "/groups",
