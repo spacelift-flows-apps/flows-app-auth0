@@ -42,7 +42,7 @@ export const managementApiRequest: AppBlock = {
         },
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { method, path, query, body } = input.event.inputConfig;
         const response = await auth0Request(config, {
           method,

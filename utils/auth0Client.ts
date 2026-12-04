@@ -1,4 +1,3 @@
-import { kv } from "@slflows/sdk/v1";
 import { createHash } from "node:crypto";
 
 export interface Auth0Config {
@@ -6,17 +5,15 @@ export interface Auth0Config {
   clientId: string;
   clientSecret: string;
   audience?: string;
+  /** Token from the app's accessToken signal, kept fresh by the app. */
+  accessToken?: string;
 }
 
-interface CachedToken {
-  accessToken: string;
-  expiresAt: number;
-  configHash: string;
-}
-
-const TOKEN_KV_KEY = "managementApiToken";
-// Refresh tokens this long before they actually expire.
-const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+/** App KV key holding the hash of the config the current token was issued for. */
+export const TOKEN_CONFIG_HASH_KV_KEY = "tokenConfigHash";
+// Refresh tokens this long before they actually expire. The refresh schedule
+// runs every 10 minutes, so this has to be longer than that.
+const TOKEN_REFRESH_BUFFER_MS = 15 * 60 * 1000;
 // How many times a single request is retried after HTTP 429 or a 5xx.
 const MAX_RETRIES = 6;
 // Never wait longer than this for a single rate-limit window.
@@ -44,12 +41,17 @@ export function normalizeDomain(domain: string): string {
     .replace(/\/.*$/, "");
 }
 
-export function getAuth0Config(appConfig: Record<string, any>): Auth0Config {
+/** Reads the app config, and the current token from the app signals. */
+export function getAuth0Config(app: {
+  config: Record<string, any>;
+  signals?: Record<string, any>;
+}): Auth0Config {
   return {
-    domain: normalizeDomain(appConfig.domain as string),
-    clientId: appConfig.clientId as string,
-    clientSecret: appConfig.clientSecret as string,
-    audience: (appConfig.audience as string | undefined) || undefined,
+    domain: normalizeDomain(app.config.domain as string),
+    clientId: app.config.clientId as string,
+    clientSecret: app.config.clientSecret as string,
+    audience: (app.config.audience as string | undefined) || undefined,
+    accessToken: (app.signals?.accessToken as string | undefined) || undefined,
   };
 }
 
@@ -57,7 +59,7 @@ function audienceFor(config: Auth0Config): string {
   return config.audience || `https://${config.domain}/api/v2/`;
 }
 
-function hashConfig(config: Auth0Config): string {
+export function hashConfig(config: Auth0Config): string {
   return createHash("sha256")
     .update(
       [
@@ -75,7 +77,7 @@ function hashConfig(config: Auth0Config): string {
  */
 export async function fetchToken(
   config: Auth0Config,
-): Promise<{ accessToken: string; expiresIn: number; scope: string }> {
+): Promise<{ accessToken: string; expiresAt: number; scope: string }> {
   const response = await fetch(`https://${config.domain}/oauth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -100,46 +102,17 @@ export async function fetchToken(
 
   return {
     accessToken: (body as any).access_token,
-    expiresIn: Number((body as any).expires_in) || 86400,
+    expiresAt: Date.now() + (Number((body as any).expires_in) || 86400) * 1000,
     scope: (body as any).scope || "",
   };
 }
 
-/**
- * Returns a valid Management API token. Tokens are cached in app KV and shared
- * by every block of the installation, because Auth0 limits how many M2M tokens
- * a tenant can issue each month.
- */
-export async function getAccessToken(
-  config: Auth0Config,
-  options: { forceRefresh?: boolean } = {},
-): Promise<string> {
-  const configHash = hashConfig(config);
-
-  if (!options.forceRefresh) {
-    const { value } = await kv.app.get(TOKEN_KV_KEY);
-    const cached = value as CachedToken | undefined;
-    if (
-      cached?.accessToken &&
-      cached.configHash === configHash &&
-      cached.expiresAt - TOKEN_REFRESH_BUFFER_MS > Date.now()
-    ) {
-      return cached.accessToken;
-    }
-  }
-
-  const token = await fetchToken(config);
-  const cached: CachedToken = {
-    accessToken: token.accessToken,
-    expiresAt: Date.now() + token.expiresIn * 1000,
-    configHash,
-  };
-  await kv.app.set({ key: TOKEN_KV_KEY, value: cached });
-  return token.accessToken;
-}
-
-export async function clearCachedToken(): Promise<void> {
-  await kv.app.delete([TOKEN_KV_KEY]);
+/** Whether a token expiring at expiresAt (ms) is due for a refresh. */
+export function tokenExpiresSoon(expiresAt: unknown): boolean {
+  return (
+    typeof expiresAt !== "number" ||
+    expiresAt - TOKEN_REFRESH_BUFFER_MS <= Date.now()
+  );
 }
 
 export interface RequestOptions {
@@ -195,9 +168,11 @@ function buildUrl(config: Auth0Config, options: RequestOptions): string {
 }
 
 /**
- * Makes an authenticated Management API request. Retries on HTTP 429 (waiting
- * for the rate-limit window to reset) and on 5xx, and refreshes the token once
- * on HTTP 401. Throws Auth0ApiError for any other non-2xx response.
+ * Makes an authenticated Management API request with the app's token. Retries
+ * on HTTP 429 (waiting for the rate-limit window to reset) and on 5xx. On HTTP
+ * 401 it gets a new token once for this request, in case the app's token was
+ * revoked or expired before the schedule refreshed it. Throws Auth0ApiError for
+ * any other non-2xx response.
  */
 export async function auth0Request<T = any>(
   config: Auth0Config,
@@ -205,7 +180,7 @@ export async function auth0Request<T = any>(
 ): Promise<Auth0Response<T>> {
   const url = buildUrl(config, options);
   const method = (options.method || "GET").toUpperCase();
-  let token = await getAccessToken(config);
+  let token = config.accessToken ?? (await fetchToken(config)).accessToken;
   let refreshedToken = false;
 
   for (let attempt = 0; ; attempt++) {
@@ -224,7 +199,11 @@ export async function auth0Request<T = any>(
 
     if (response.status === 401 && !refreshedToken) {
       refreshedToken = true;
-      token = await getAccessToken(config, { forceRefresh: true });
+      console.log(
+        `Auth0 ${method} ${options.path} returned 401, retrying with a new token`,
+      );
+      await response.body?.cancel();
+      token = (await fetchToken(config)).accessToken;
       continue;
     }
 

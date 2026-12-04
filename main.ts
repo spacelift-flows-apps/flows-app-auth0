@@ -1,11 +1,13 @@
-import { defineApp } from "@slflows/sdk/v1";
+import { defineApp, kv, lifecycle } from "@slflows/sdk/v1";
 import { blocks } from "./blocks/index";
 import {
   Auth0ApiError,
   auth0Request,
-  clearCachedToken,
-  getAccessToken,
+  fetchToken,
   getAuth0Config,
+  hashConfig,
+  TOKEN_CONFIG_HASH_KV_KEY,
+  tokenExpiresSoon,
 } from "./utils/auth0Client";
 
 export const app = defineApp({
@@ -24,6 +26,20 @@ To install:
 Use your tenant's canonical domain (e.g. \`your-tenant.us.auth0.com\`), not a custom domain: the Management API is only served there.`,
 
   blocks,
+
+  signals: {
+    accessToken: {
+      name: "Access Token",
+      description:
+        "Management API access token, refreshed before it expires. Every block of the installation uses it.",
+      sensitive: true,
+    },
+    expiresAt: {
+      name: "Access Token Expiry",
+      description:
+        "When the access token expires, in milliseconds since the Unix epoch.",
+    },
+  },
 
   config: {
     domain: {
@@ -55,18 +71,44 @@ Use your tenant's canonical domain (e.g. \`your-tenant.us.auth0.com\`), not a cu
   },
 
   async onSync(input) {
-    const config = getAuth0Config(input.app.config);
+    // Without the signals, so a stale token can't pass the credential check.
+    const config = getAuth0Config({ config: input.app.config });
+    const configHash = hashConfig(config);
 
     try {
-      await clearCachedToken();
-      await getAccessToken(config);
+      // Auth0 limits how many M2M tokens a tenant can issue each month, so keep
+      // the current token while it's valid and was issued for this config.
+      const { value: tokenConfigHash } = await kv.app.get(
+        TOKEN_CONFIG_HASH_KV_KEY,
+      );
+      if (
+        input.app.signals.accessToken &&
+        tokenConfigHash === configHash &&
+        !tokenExpiresSoon(input.app.signals.expiresAt)
+      ) {
+        return { newStatus: "ready", customStatusDescription: null };
+      }
+
+      const token = await fetchToken(config);
       // Cheap call that checks the token can reach the Management API.
-      await auth0Request(config, {
-        path: "/users",
-        query: { per_page: 1, fields: "user_id" },
-      });
+      await auth0Request(
+        { ...config, accessToken: token.accessToken },
+        { path: "/users", query: { per_page: 1, fields: "user_id" } },
+      );
+      await kv.app.set({ key: TOKEN_CONFIG_HASH_KV_KEY, value: configHash });
+
+      return {
+        newStatus: "ready",
+        customStatusDescription: null,
+        signalUpdates: {
+          accessToken: token.accessToken,
+          expiresAt: token.expiresAt,
+        },
+      };
     } catch (error) {
       console.error("Auth0 credential check failed:", error);
+      // So the next sync checks again instead of reusing the current token.
+      await kv.app.delete([TOKEN_CONFIG_HASH_KV_KEY]);
       const status = error instanceof Auth0ApiError ? error.status : null;
       let description = "Could not connect to Auth0, see logs";
       if (status === 401 || status === 403) {
@@ -77,7 +119,25 @@ Use your tenant's canonical domain (e.g. \`your-tenant.us.auth0.com\`), not a cu
       }
       return { newStatus: "failed", customStatusDescription: description };
     }
+  },
 
-    return { newStatus: "ready", customStatusDescription: null };
+  schedules: {
+    refreshToken: {
+      description: "Refreshes the Management API token before it expires",
+      customizable: false,
+      definition: {
+        type: "frequency",
+        frequency: { interval: 10, unit: "minutes" },
+      },
+      async onTrigger(input) {
+        // Only a ready app: a failed one would request a token every time.
+        if (
+          input.app.status === "ready" &&
+          tokenExpiresSoon(input.app.signals.expiresAt)
+        ) {
+          await lifecycle.sync();
+        }
+      },
+    },
   },
 });
