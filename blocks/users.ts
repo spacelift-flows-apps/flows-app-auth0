@@ -47,7 +47,7 @@ export const searchUsers: AppBlock = {
         includeGroups: includeGroupsField,
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { query, maxResults, sort, includeRoles, includeGroups } =
           input.event.inputConfig;
 
@@ -126,7 +126,7 @@ export const getUserBlock: AppBlock = {
         includeGroups: includeGroupsField,
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { userId, email, includeRoles, includeGroups } =
           input.event.inputConfig;
 
@@ -180,7 +180,7 @@ export const getUserRolesBlock: AppBlock = {
         },
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { userId } = input.event.inputConfig;
         const roles = await getUserRoles(config, userId);
         await events.emit({
@@ -225,7 +225,7 @@ export const getUserGroupsBlock: AppBlock = {
         },
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { userId } = input.event.inputConfig;
         const groups = await getUserGroups(config, userId);
         await events.emit({
@@ -277,7 +277,7 @@ export const setUserBlocked: AppBlock = {
         },
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { userId, blocked } = input.event.inputConfig;
         const { body } = await auth0Request<any>(config, {
           method: "PATCH",
