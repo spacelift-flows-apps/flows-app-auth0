@@ -1,6 +1,12 @@
 import { deleteUser } from "./deleteUser";
 import { managementApiRequest } from "./managementApiRequest";
 import {
+  listGroupMembers,
+  listGroups,
+  listRoleUsers,
+  listRoles,
+} from "./rolesAndGroups";
+import {
   getUserBlock,
   getUserGroupsBlock,
   getUserRolesBlock,
@@ -13,6 +19,10 @@ export const blocks = {
   getUser: getUserBlock,
   getUserRoles: getUserRolesBlock,
   getUserGroups: getUserGroupsBlock,
+  listRoles,
+  listRoleUsers,
+  listGroups,
+  listGroupMembers,
   deleteUser,
   setUserBlocked,
   managementApiRequest,
