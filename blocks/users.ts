@@ -1,6 +1,7 @@
 import { AppBlock, events } from "@slflows/sdk/v1";
 import {
   auth0Request,
+  encodeId,
   getAuth0Config,
   paginateByPage,
 } from "../utils/auth0Client";
@@ -228,6 +229,14 @@ export const getUserGroupsBlock: AppBlock = {
         const config = getAuth0Config(input.app);
         const { userId } = input.event.inputConfig;
         const groups = await getUserGroups(config, userId);
+        if (groups.length === 0) {
+          // Auth0 returns an empty list, not a 404, for a user that doesn't
+          // exist. Check, so a wrong ID fails instead of looking group-less.
+          await auth0Request(config, {
+            path: `/users/${encodeId(userId)}`,
+            query: { fields: "user_id" },
+          });
+        }
         await events.emit({
           userId,
           groups,

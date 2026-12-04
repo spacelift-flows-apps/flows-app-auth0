@@ -1,15 +1,10 @@
 import { AppBlock, events } from "@slflows/sdk/v1";
-import {
-  Auth0ApiError,
-  auth0Request,
-  encodeId,
-  getAuth0Config,
-} from "../utils/auth0Client";
+import { auth0Request, encodeId, getAuth0Config } from "../utils/auth0Client";
 
 export const deleteUser: AppBlock = {
   name: "Delete User",
   description:
-    "Permanently deletes one Auth0 user. To delete many, fan out with an Explode block over a list of user IDs (e.g. the `userIds` output of Search Users). Waits and retries when Auth0 rate-limits. This cannot be undone; Block or Unblock User is the reversible option.",
+    "Permanently deletes one Auth0 user. To delete many, fan out with an Explode block over a list of user IDs (e.g. the `userIds` output of Search Users). Succeeds if the user doesn't exist, so re-runs are safe. Waits and retries when Auth0 rate-limits. This cannot be undone; Block or Unblock User is the reversible option.",
   category: "Users",
   inputs: {
     default: {
@@ -20,38 +15,18 @@ export const deleteUser: AppBlock = {
           type: "string",
           required: true,
         },
-        ignoreNotFound: {
-          name: "Ignore Missing User",
-          description:
-            "Succeed (with `alreadyDeleted: true`) when the user doesn't exist, so re-runs don't fail.",
-          type: "boolean",
-          required: false,
-          default: true,
-        },
       },
       onEvent: async (input) => {
         const config = getAuth0Config(input.app);
-        const { ignoreNotFound } = input.event.inputConfig;
         const userId = String(input.event.inputConfig.userId).trim();
 
-        try {
-          await auth0Request(config, {
-            method: "DELETE",
-            path: `/users/${encodeId(userId)}`,
-          });
-        } catch (error) {
-          if (
-            ignoreNotFound !== false &&
-            error instanceof Auth0ApiError &&
-            error.status === 404
-          ) {
-            await events.emit({ userId, deleted: false, alreadyDeleted: true });
-            return;
-          }
-          throw error;
-        }
+        // Auth0 answers 204 whether or not the user existed.
+        await auth0Request(config, {
+          method: "DELETE",
+          path: `/users/${encodeId(userId)}`,
+        });
 
-        await events.emit({ userId, deleted: true, alreadyDeleted: false });
+        await events.emit({ userId });
       },
     },
   },
@@ -63,16 +38,8 @@ export const deleteUser: AppBlock = {
         type: "object",
         properties: {
           userId: { type: "string" },
-          deleted: {
-            type: "boolean",
-            description: "True if this call deleted the user",
-          },
-          alreadyDeleted: {
-            type: "boolean",
-            description: "True if the user did not exist",
-          },
         },
-        required: ["userId", "deleted", "alreadyDeleted"],
+        required: ["userId"],
         additionalProperties: false,
       },
     },
