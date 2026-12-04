@@ -113,7 +113,7 @@ export const logStreamSubscription: AppBlock = {
   },
 
   async onSync(input) {
-    const config = getAuth0Config(input.app.config);
+    const config = getAuth0Config(input.app);
     const endpoint = input.block.http?.url;
     if (!endpoint) {
       return {
@@ -184,7 +184,7 @@ export const logStreamSubscription: AppBlock = {
   },
 
   async onDrain(input) {
-    const config = getAuth0Config(input.app.config);
+    const config = getAuth0Config(input.app);
     const { value: streamId } = await kv.block.get(KV_STREAM_ID);
 
     if (streamId) {
