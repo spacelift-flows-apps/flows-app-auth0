@@ -19,7 +19,7 @@ Manage Auth0 users, roles and groups from Spacelift Flows, and react to Auth0 lo
 
 3. Install the app in Flows with the tenant **Domain** (canonical, e.g. `your-tenant.us.auth0.com`), **Client ID** and **Client Secret**.
 
-The app gets a Management API token with the client credentials grant and caches it for every block of the installation until shortly before it expires.
+The app gets a Management API token with the client credentials grant and shares it with every block through its `accessToken` signal. A schedule refreshes the token before it expires.
 
 ## Blocks
 
