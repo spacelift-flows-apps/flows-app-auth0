@@ -23,7 +23,7 @@ export const listRoles: AppBlock = {
         },
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { items } = await paginateByPage<any>(config, {
           path: "/roles",
           query: { name_filter: input.event.inputConfig.nameFilter },
@@ -76,7 +76,7 @@ export const listRoleUsers: AppBlock = {
         },
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { roleId, maxResults } = input.event.inputConfig;
         const users = await paginateByCheckpoint<any>(config, {
           path: `/roles/${encodeId(roleId)}/users`,
@@ -141,7 +141,7 @@ export const listGroups: AppBlock = {
         },
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const groups = await paginateByCheckpoint<any>(config, {
           path: "/groups",
           query: { search: input.event.inputConfig.search },
@@ -194,7 +194,7 @@ export const listGroupMembers: AppBlock = {
         },
       },
       onEvent: async (input) => {
-        const config = getAuth0Config(input.app.config);
+        const config = getAuth0Config(input.app);
         const { groupId, maxResults } = input.event.inputConfig;
         const members = await paginateByCheckpoint<any>(config, {
           path: `/groups/${encodeId(groupId)}/members`,
