@@ -14,7 +14,7 @@ export const TOKEN_CONFIG_HASH_KV_KEY = "tokenConfigHash";
 // Refresh tokens this long before they actually expire. The refresh schedule
 // runs every 10 minutes, so this has to be longer than that.
 const TOKEN_REFRESH_BUFFER_MS = 15 * 60 * 1000;
-// How many times a single request is retried after HTTP 429 or a 5xx.
+// How many times a single request is retried after HTTP 429.
 const MAX_RETRIES = 6;
 // Never wait longer than this for a single rate-limit window.
 const MAX_RATE_LIMIT_WAIT_MS = 30 * 1000;
@@ -169,10 +169,10 @@ function buildUrl(config: Auth0Config, options: RequestOptions): string {
 
 /**
  * Makes an authenticated Management API request with the app's token. Retries
- * on HTTP 429 (waiting for the rate-limit window to reset) and on 5xx. On HTTP
- * 401 it gets a new token once for this request, in case the app's token was
- * revoked or expired before the schedule refreshed it. Throws Auth0ApiError for
- * any other non-2xx response.
+ * on HTTP 429, waiting for the rate-limit window to reset. On HTTP 401 it gets
+ * a new token once for this request, in case the app's token was revoked or
+ * expired before the schedule refreshed it. Throws Auth0ApiError for any other
+ * non-2xx response.
  */
 export async function auth0Request<T = any>(
   config: Auth0Config,
@@ -207,16 +207,10 @@ export async function auth0Request<T = any>(
       continue;
     }
 
-    if (
-      (response.status === 429 || response.status >= 500) &&
-      attempt < MAX_RETRIES
-    ) {
-      const delay =
-        response.status === 429
-          ? rateLimitDelayMs(response, attempt)
-          : Math.min(1000 * 2 ** attempt, MAX_RATE_LIMIT_WAIT_MS);
+    if (response.status === 429 && attempt < MAX_RETRIES) {
+      const delay = rateLimitDelayMs(response, attempt);
       console.log(
-        `Auth0 ${method} ${options.path} returned ${response.status}, retrying in ${delay}ms (attempt ${attempt + 1}/${MAX_RETRIES})`,
+        `Auth0 ${method} ${options.path} was rate limited, retrying in ${delay}ms (attempt ${attempt + 1}/${MAX_RETRIES})`,
       );
       await response.body?.cancel();
       await sleep(delay);
