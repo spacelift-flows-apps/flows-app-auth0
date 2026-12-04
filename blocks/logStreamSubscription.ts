@@ -188,19 +188,18 @@ export const logStreamSubscription: AppBlock = {
     const { value: streamId } = await kv.block.get(KV_STREAM_ID);
 
     if (streamId) {
+      // Auth0 answers 204 even when the stream is already gone.
       try {
         await auth0Request(config, {
           method: "DELETE",
           path: `/log-streams/${encodeId(streamId)}`,
         });
       } catch (error) {
-        if (!(error instanceof Auth0ApiError && error.status === 404)) {
-          console.error("Failed to delete Auth0 log stream:", error);
-          return {
-            newStatus: "draining_failed",
-            customStatusDescription: "Could not delete the Auth0 log stream",
-          };
-        }
+        console.error("Failed to delete Auth0 log stream:", error);
+        return {
+          newStatus: "draining_failed",
+          customStatusDescription: "Could not delete the Auth0 log stream",
+        };
       }
     }
 
