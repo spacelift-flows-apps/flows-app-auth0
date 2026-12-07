@@ -3,11 +3,15 @@ import { blocks } from "./blocks/index";
 import {
   Auth0ApiError,
   auth0Request,
+  Auth0TokenError,
   fetchToken,
   getAuth0Config,
   hashConfig,
+  REJECTED_TOKEN_KV_KEY,
   TOKEN_CONFIG_HASH_KV_KEY,
+  TOKEN_REJECTED_MESSAGE,
   tokenExpiresSoon,
+  tokenFingerprint,
 } from "./utils/auth0Client";
 
 export const app = defineApp({
@@ -71,69 +75,109 @@ Use your tenant's canonical domain (e.g. \`your-tenant.us.auth0.com\`), not a cu
   },
 
   async onSync(input) {
-    // Without the signals, so a stale token can't pass the credential check.
+    // Without the signals, so the check below uses the token chosen here.
     const config = getAuth0Config({ config: input.app.config });
     const configHash = hashConfig(config);
+    let accessToken = input.app.signals.accessToken as string | undefined;
+    let expiresAt = input.app.signals.expiresAt as number | undefined;
+    let issued = false;
 
     try {
       // Auth0 limits how many M2M tokens a tenant can issue each month, so keep
-      // the current token while it's valid and was issued for this config.
-      const { value: tokenConfigHash } = await kv.app.get(
-        TOKEN_CONFIG_HASH_KV_KEY,
-      );
+      // the current token while it's valid, was issued for this config and
+      // Auth0 hasn't rejected it. That also holds while a failed app retries.
+      const [{ value: tokenConfigHash }, { value: rejectedToken }] =
+        await kv.app.getMany([TOKEN_CONFIG_HASH_KV_KEY, REJECTED_TOKEN_KV_KEY]);
       if (
-        input.app.signals.accessToken &&
-        tokenConfigHash === configHash &&
-        !tokenExpiresSoon(input.app.signals.expiresAt)
+        !accessToken ||
+        tokenConfigHash !== configHash ||
+        rejectedToken === tokenFingerprint(accessToken) ||
+        tokenExpiresSoon(expiresAt)
       ) {
-        return { newStatus: "ready", customStatusDescription: null };
+        const token = await fetchToken(config);
+        accessToken = token.accessToken;
+        expiresAt = token.expiresAt;
+        issued = true;
+        await kv.app.set({ key: TOKEN_CONFIG_HASH_KV_KEY, value: configHash });
       }
 
-      const token = await fetchToken(config);
       // Cheap call that checks the token can reach the Management API.
       await auth0Request(
-        { ...config, accessToken: token.accessToken },
+        { ...config, accessToken },
         { path: "/users", query: { per_page: 1, fields: "user_id" } },
       );
-      await kv.app.set({ key: TOKEN_CONFIG_HASH_KV_KEY, value: configHash });
 
       return {
         newStatus: "ready",
         customStatusDescription: null,
-        signalUpdates: {
-          accessToken: token.accessToken,
-          expiresAt: token.expiresAt,
-        },
+        ...(issued && { signalUpdates: { accessToken, expiresAt } }),
       };
     } catch (error) {
       console.error("Auth0 credential check failed:", error);
-      // So the next sync checks again instead of reusing the current token.
-      await kv.app.delete([TOKEN_CONFIG_HASH_KV_KEY]);
-      const status = error instanceof Auth0ApiError ? error.status : null;
-      let description = "Could not connect to Auth0, see logs";
-      if (status === 401 || status === 403) {
-        description =
-          error instanceof Error && /token request/.test(error.message)
-            ? "Auth0 rejected the client credentials, check the Domain, Client ID and Client Secret"
-            : "The application is missing Management API scopes (at least read:users)";
+      if (
+        accessToken &&
+        !(error instanceof Auth0TokenError) &&
+        error instanceof Auth0ApiError &&
+        error.status === 401
+      ) {
+        // Don't reuse a token Auth0 refused on the next try.
+        await kv.app.set({
+          key: REJECTED_TOKEN_KV_KEY,
+          value: tokenFingerprint(accessToken),
+        });
       }
-      return { newStatus: "failed", customStatusDescription: description };
+      let description = "Could not connect to Auth0, see logs";
+      if (
+        error instanceof Auth0TokenError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        description =
+          "Auth0 rejected the client credentials, check the Domain, Client ID and Client Secret";
+      } else if (error instanceof Auth0ApiError && error.status === 403) {
+        description =
+          "The application is missing Management API scopes (at least read:users)";
+      }
+      return {
+        newStatus: "failed",
+        customStatusDescription: description,
+        // Keep a token issued during this sync, so the retry reuses it.
+        ...(issued && { signalUpdates: { accessToken, expiresAt } }),
+      };
     }
+  },
+
+  // A block got HTTP 401 with the app's token: replace it.
+  async onInternalMessage(input) {
+    const { action, fingerprint } = input.message.body ?? {};
+    const current = input.app.signals.accessToken as string | undefined;
+    if (
+      action !== TOKEN_REJECTED_MESSAGE ||
+      !current ||
+      fingerprint !== tokenFingerprint(current)
+    ) {
+      return; // Another message already got the token replaced.
+    }
+    await kv.app.set({ key: REJECTED_TOKEN_KV_KEY, value: fingerprint });
+    await lifecycle.sync();
   },
 
   schedules: {
     refreshToken: {
-      description: "Refreshes the Management API token before it expires",
+      description:
+        "Refreshes the Management API token before it expires, and retries a failed app",
       customizable: false,
       definition: {
         type: "frequency",
         frequency: { interval: 10, unit: "minutes" },
       },
       async onTrigger(input) {
-        // Only a ready app: a failed one would request a token every time.
+        // A failed app is retried too, e.g. after a short Auth0 outage. Its
+        // sync reuses the token it already has, so retries don't use up the
+        // tenant's token quota.
         if (
-          input.app.status === "ready" &&
-          tokenExpiresSoon(input.app.signals.expiresAt)
+          input.app.status === "failed" ||
+          (input.app.status === "ready" &&
+            tokenExpiresSoon(input.app.signals.expiresAt))
         ) {
           await lifecycle.sync();
         }

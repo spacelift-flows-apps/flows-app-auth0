@@ -1,3 +1,4 @@
+import { messaging } from "@slflows/sdk/v1";
 import { createHash } from "node:crypto";
 
 export interface Auth0Config {
@@ -7,10 +8,19 @@ export interface Auth0Config {
   audience?: string;
   /** Token from the app's accessToken signal, kept fresh by the app. */
   accessToken?: string;
+  /**
+   * Whether accessToken came from the app's signals. Only then does a 401 ask
+   * the app to replace it.
+   */
+  tokenFromSignals?: boolean;
 }
 
 /** App KV key holding the hash of the config the current token was issued for. */
 export const TOKEN_CONFIG_HASH_KV_KEY = "tokenConfigHash";
+/** App KV key holding the fingerprint of a token Auth0 rejected. */
+export const REJECTED_TOKEN_KV_KEY = "rejectedToken";
+/** Message action a block sends the app when Auth0 rejects its token. */
+export const TOKEN_REJECTED_MESSAGE = "tokenRejected";
 // Refresh tokens this long before they actually expire. The refresh schedule
 // runs every 10 minutes, so this has to be longer than that.
 const TOKEN_REFRESH_BUFFER_MS = 15 * 60 * 1000;
@@ -27,6 +37,14 @@ export class Auth0ApiError extends Error {
   ) {
     super(message);
     this.name = "Auth0ApiError";
+  }
+}
+
+/** The token request itself failed, e.g. because of wrong client credentials. */
+export class Auth0TokenError extends Auth0ApiError {
+  constructor(message: string, status: number, body: unknown) {
+    super(message, status, body);
+    this.name = "Auth0TokenError";
   }
 }
 
@@ -52,6 +70,7 @@ export function getAuth0Config(app: {
     clientSecret: app.config.clientSecret as string,
     audience: (app.config.audience as string | undefined) || undefined,
     accessToken: (app.signals?.accessToken as string | undefined) || undefined,
+    tokenFromSignals: Boolean(app.signals?.accessToken),
   };
 }
 
@@ -93,7 +112,7 @@ export async function fetchToken(
   if (!response.ok) {
     const description =
       (body as any)?.error_description || (body as any)?.error || "";
-    throw new Auth0ApiError(
+    throw new Auth0TokenError(
       `Auth0 token request failed (HTTP ${response.status})${description ? `: ${description}` : ""}`,
       response.status,
       body,
@@ -105,6 +124,11 @@ export async function fetchToken(
     expiresAt: Date.now() + (Number((body as any).expires_in) || 86400) * 1000,
     scope: (body as any).scope || "",
   };
+}
+
+/** Identifies a token in messages and KV without exposing it. */
+export function tokenFingerprint(token: string): string {
+  return createHash("sha256").update(token).digest("hex").slice(0, 16);
 }
 
 /** Whether a token expiring at expiresAt (ms) is due for a refresh. */
@@ -171,8 +195,9 @@ function buildUrl(config: Auth0Config, options: RequestOptions): string {
  * Makes an authenticated Management API request with the app's token. Retries
  * on HTTP 429, waiting for the rate-limit window to reset. On HTTP 401 it gets
  * a new token once for this request, in case the app's token was revoked or
- * expired before the schedule refreshed it. Throws Auth0ApiError for any other
- * non-2xx response.
+ * expired before the schedule refreshed it, and asks the app to replace its
+ * token so later requests don't each get their own. Throws Auth0ApiError for
+ * any other non-2xx response.
  */
 export async function auth0Request<T = any>(
   config: Auth0Config,
@@ -203,6 +228,14 @@ export async function auth0Request<T = any>(
         `Auth0 ${method} ${options.path} returned 401, retrying with a new token`,
       );
       await response.body?.cancel();
+      if (config.tokenFromSignals) {
+        await messaging.sendToApp({
+          body: {
+            action: TOKEN_REJECTED_MESSAGE,
+            fingerprint: tokenFingerprint(token),
+          },
+        });
+      }
       token = (await fetchToken(config)).accessToken;
       continue;
     }
