@@ -12,7 +12,7 @@ Manage Auth0 users, roles and groups from Spacelift Flows, and react to Auth0 lo
    | Search Users, Get User                           | `read:users`                                                                         |
    | Delete User                                      | `delete:users`                                                                       |
    | Block or Unblock User                            | `update:users`                                                                       |
-   | Get User Roles, Include Roles                    | `read:user_effective_roles`                                                          |
+   | Get User Roles                                   | `read:user_effective_roles`                                                          |
    | List Roles, List Role Users                      | `read:roles`, `read:role_members`                                                    |
    | Get User Groups, List Groups, List Group Members | `read:groups`, `read:group_members`                                                  |
    | Log Stream Subscription                          | `read:log_streams`, `create:log_streams`, `update:log_streams`, `delete:log_streams` |
@@ -25,8 +25,8 @@ The app gets a Management API token with the client credentials grant and shares
 
 | Block                                    | Description                                                                                                                                                                                               |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Search Users**                         | Lucene search over users (`GET /users`), up to 1000 results. Can add each user's roles and groups. Emits `users` and `userIds`.                                                                           |
-| **Get User**                             | One user by ID or email.                                                                                                                                                                                  |
+| **Search Users**                         | Lucene search over users (`GET /users`), up to 1000 results. Needs a query unless List All Users is on. Emits `users` and `userIds`.                                                                      |
+| **Get User**                             | One user by ID or email (fails if several users share the email).                                                                                                                                         |
 | **Get User Roles** / **Get User Groups** | Roles (direct or inherited from groups) or Enterprise Groups of a user.                                                                                                                                   |
 | **List Roles** / **List Role Users**     | Roles in the tenant, and the users holding a role.                                                                                                                                                        |
 | **List Groups** / **List Group Members** | Auth0 Groups and their members (needs Groups enabled on the tenant).                                                                                                                                      |
@@ -37,7 +37,7 @@ The app gets a Management API token with the client credentials grant and shares
 
 ## Rate limits
 
-The Management API is rate limited (about 2 requests per second on free tenants). Every request reads `X-RateLimit-Reset` and retries after HTTP 429, so a fan-out that deletes many users at once slows down instead of failing. Options that add per-user calls (Include Roles, Include Groups) multiply the number of requests.
+The Management API is rate limited (about 2 requests per second on free tenants). Every request reads `X-RateLimit-Reset` and retries after HTTP 429, so a fan-out that deletes many users at once slows down instead of failing.
 
 ## Development
 
