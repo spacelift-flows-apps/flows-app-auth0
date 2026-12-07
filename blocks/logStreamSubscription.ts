@@ -1,4 +1,4 @@
-import { AppBlock, events, http, kv } from "@slflows/sdk/v1";
+import { AppBlock, events, http, JsonSchema, kv } from "@slflows/sdk/v1";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   Auth0ApiError,
@@ -30,6 +30,14 @@ const COMMON_EVENT_TYPES: { value: string; label: string }[] = [
   { value: "limit_wc", label: "limit_wc: IP blocked (too many failed logins)" },
   { value: "pwd_leak", label: "pwd_leak: Breached password detected" },
 ];
+
+/** A string output field that is null when Auth0 leaves it out of the log. */
+function nullableString(description: string): JsonSchema {
+  return {
+    anyOf: [{ type: "string" }, { type: "null" }],
+    description: `${description}. Null when Auth0 doesn't include it.`,
+  };
+}
 
 function safeEqual(a: string, b: string): boolean {
   const left = Buffer.from(a);
@@ -262,26 +270,41 @@ export const logStreamSubscription: AppBlock = {
       type: {
         type: "object",
         properties: {
-          logId: { type: "string" },
-          type: {
-            type: "string",
-            description: "Log event type code, e.g. `s`, `f`, `sdu`",
-          },
-          description: { type: "string" },
-          date: { type: "string" },
-          userId: { type: "string" },
-          userName: { type: "string" },
-          clientId: { type: "string" },
-          clientName: { type: "string" },
-          ip: { type: "string" },
-          connection: { type: "string" },
+          logId: nullableString("ID of the log entry"),
+          type: nullableString(
+            "Log event type code, e.g. `s`, `f`, `sdu`. See https://auth0.com/docs/deploy-monitor/logs/log-event-type-codes",
+          ),
+          description: nullableString("What happened, in Auth0's words"),
+          date: nullableString("When it happened (ISO 8601)"),
+          userId: nullableString(
+            "ID of the user involved, e.g. `auth0|64f0...`",
+          ),
+          userName: nullableString("Name or email of the user involved"),
+          clientId: nullableString("ID of the Auth0 application involved"),
+          clientName: nullableString("Name of the Auth0 application involved"),
+          ip: nullableString("IP address the request came from"),
+          connection: nullableString(
+            "Connection the user logged in or signed up with, e.g. `Username-Password-Authentication`",
+          ),
           log: {
             type: "object",
             description: "The full log entry as sent by Auth0",
             additionalProperties: true,
           },
         },
-        required: ["type", "log"],
+        required: [
+          "logId",
+          "type",
+          "description",
+          "date",
+          "userId",
+          "userName",
+          "clientId",
+          "clientName",
+          "ip",
+          "connection",
+          "log",
+        ],
         additionalProperties: false,
       },
     },
