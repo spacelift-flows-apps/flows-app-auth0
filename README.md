@@ -5,7 +5,7 @@ Manage Auth0 users, roles and groups from Spacelift Flows, and react to Auth0 lo
 ## Setup
 
 1. In the Auth0 dashboard, create a **Machine to Machine** application.
-2. Authorize it for the **Auth0 Management API** with the scopes your blocks need:
+2. Authorize it for the **Auth0 Management API** with the scopes your blocks need. `read:users` is always needed: the app uses it to check its connection.
 
    | Blocks                                           | Scopes                                                                               |
    | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
@@ -23,17 +23,25 @@ The app gets a Management API token with the client credentials grant and shares
 
 ## Blocks
 
-| Block                                    | Description                                                                                                                                                                                               |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Search Users**                         | Lucene search over users (`GET /users`), up to 1000 results. Needs a query unless List All Users is on. Emits `users` and `userIds`.                                                                      |
-| **Get User**                             | One user by ID or email (fails if several users share the email).                                                                                                                                         |
-| **Get User Roles** / **Get User Groups** | Roles (direct or inherited from groups) or Enterprise Groups of a user.                                                                                                                                   |
-| **List Roles** / **List Role Users**     | Roles in the tenant, and the users holding a role.                                                                                                                                                        |
-| **List Groups** / **List Group Members** | Auth0 Groups and their members (needs Groups enabled on the tenant).                                                                                                                                      |
-| **Delete User**                          | Deletes one user. To delete many, fan out over `userIds` with an Explode block.                                                                                                                           |
-| **Block or Unblock User**                | Reversible alternative to deletion.                                                                                                                                                                       |
-| **Management API Request**               | Escape hatch: any Management API v2 call, authenticated and rate-limit aware.                                                                                                                             |
-| **Log Stream Subscription**              | Trigger. Creates an Auth0 HTTP log stream pointing at the block and emits one event per log entry, optionally filtered by type code (`s`, `f`, `sdu`, ...). Deletes the stream when the block is removed. |
+| Block                                    | Description                                                                                                                                                                                                          |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Search Users**                         | Lucene search over users (`GET /users`), up to 1000 results. Needs a query unless List All Users is on. Emits `users` and `userIds`.                                                                                 |
+| **Get User**                             | One user by ID or email (fails if several users share the email).                                                                                                                                                    |
+| **Get User Roles** / **Get User Groups** | Roles (direct or inherited from groups) or Enterprise Groups of a user.                                                                                                                                              |
+| **List Roles** / **List Role Users**     | Roles in the tenant, and the users holding a role.                                                                                                                                                                   |
+| **List Groups** / **List Group Members** | Auth0 Groups and their members (needs Groups enabled on the tenant).                                                                                                                                                 |
+| **Delete User**                          | Deletes one user. To delete many, fan out over `userIds` with an Explode block.                                                                                                                                      |
+| **Block or Unblock User**                | Reversible alternative to deletion.                                                                                                                                                                                  |
+| **Management API Request**               | Escape hatch: any Management API v2 call, authenticated and rate-limit aware.                                                                                                                                        |
+| **Log Stream Subscription**              | Trigger. Creates an Auth0 HTTP log stream pointing at the block and emits one event per log entry, optionally filtered by type code (`s`, `f`, `sdu`, ...). Deletes the stream when the block is removed. See below. |
+
+## Log streams
+
+Each Log Stream Subscription block creates its own Auth0 log stream. Auth0 limits how many streams a tenant can have (1 or 2 on most plans), and existing streams, for example to Datadog or a SIEM, count too. When none are left, the block fails with a message saying so. To react to several event types, use one block and route with Condition blocks.
+
+Auth0 suspends a stream when deliveries keep failing, for example while Flows is unreachable. The block checks its stream every 15 minutes and reactivates it if Auth0 suspended it, or creates a new one if it was deleted. A stream someone paused in Auth0 stays paused.
+
+Auth0 delivers each log entry at least once, so the same entry can arrive twice. Use `logId` to drop duplicates.
 
 ## Rate limits
 

@@ -1,4 +1,11 @@
-import { AppBlock, events, http, JsonSchema, kv } from "@slflows/sdk/v1";
+import {
+  AppBlock,
+  events,
+  http,
+  JsonSchema,
+  kv,
+  lifecycle,
+} from "@slflows/sdk/v1";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   Auth0ApiError,
@@ -83,7 +90,7 @@ export function parseLogPayload(rawBody: string, body: unknown): any[] {
 export const logStreamSubscription: AppBlock = {
   name: "Log Stream Subscription",
   description:
-    "Receives Auth0 log events (logins, signups, user deletions, Management API changes, ...) as they happen. Creates an Auth0 HTTP log stream pointing at this block, and removes it when the block is deleted. Emits one event per log entry.",
+    "Receives Auth0 log events (logins, signups, user deletions, Management API changes, ...) as they happen. Creates an Auth0 HTTP log stream pointing at this block, and removes it when the block is deleted. Each block uses one of the tenant's log streams, which most plans limit to 1 or 2. Emits one event per log entry; Auth0 may deliver an entry more than once, so use `logId` to drop duplicates.",
   category: "Subscriptions",
   entrypoint: true,
 
@@ -141,8 +148,9 @@ export const logStreamSubscription: AppBlock = {
           path: `/log-streams/${encodeId(streamId)}`,
         });
 
-        if (stream.status !== "active") {
-          // Auth0 pauses streams after repeated delivery failures.
+        if (stream.status === "suspended") {
+          // Auth0 suspends a stream after repeated delivery failures, e.g.
+          // while Flows was unreachable. This runs inside Flows, so it's back.
           await auth0Request(config, {
             method: "PATCH",
             path: `/log-streams/${encodeId(streamId)}`,
@@ -152,7 +160,11 @@ export const logStreamSubscription: AppBlock = {
 
         return {
           newStatus: "ready",
-          customStatusDescription: null,
+          // "paused" is set by a person in Auth0, so leave it as it is.
+          customStatusDescription:
+            stream.status === "paused"
+              ? "The log stream is paused in Auth0, resume it there to receive logs"
+              : null,
           signalUpdates: { logStreamId: streamId },
         };
       } catch (error) {
@@ -164,20 +176,32 @@ export const logStreamSubscription: AppBlock = {
     }
 
     const newToken = randomBytes(32).toString("hex");
-    const { body: created } = await auth0Request<any>(config, {
-      method: "POST",
-      path: "/log-streams",
-      body: {
-        name: input.block.config.streamName || "Spacelift Flows",
-        type: "http",
-        sink: {
-          httpEndpoint: endpoint,
-          httpContentType: "application/json",
-          httpContentFormat: "JSONARRAY",
-          httpAuthorization: newToken,
+    let created: any;
+    try {
+      ({ body: created } = await auth0Request<any>(config, {
+        method: "POST",
+        path: "/log-streams",
+        body: {
+          name: input.block.config.streamName || "Spacelift Flows",
+          type: "http",
+          sink: {
+            httpEndpoint: endpoint,
+            httpContentType: "application/json",
+            httpContentFormat: "JSONARRAY",
+            httpAuthorization: newToken,
+          },
         },
-      },
-    });
+      }));
+    } catch (error) {
+      if (error instanceof Auth0ApiError && error.status === 409) {
+        return {
+          newStatus: "failed",
+          customStatusDescription:
+            "The Auth0 tenant has no log streams left. Remove one under Monitoring > Streams in Auth0",
+        };
+      }
+      throw error;
+    }
 
     await kv.block.setMany([
       { key: KV_STREAM_ID, value: created.id },
@@ -196,23 +220,46 @@ export const logStreamSubscription: AppBlock = {
     const { value: streamId } = await kv.block.get(KV_STREAM_ID);
 
     if (streamId) {
-      // Auth0 answers 204 even when the stream is already gone.
       try {
         await auth0Request(config, {
           method: "DELETE",
           path: `/log-streams/${encodeId(streamId)}`,
         });
       } catch (error) {
-        console.error("Failed to delete Auth0 log stream:", error);
-        return {
-          newStatus: "draining_failed",
-          customStatusDescription: "Could not delete the Auth0 log stream",
-        };
+        // The docs list 404 for a stream that's already gone (our tenant
+        // answered 204). Either way there is nothing left to delete.
+        const alreadyGone =
+          error instanceof Auth0ApiError && error.status === 404;
+        if (!alreadyGone) {
+          console.error("Failed to delete Auth0 log stream:", error);
+          return {
+            newStatus: "draining_failed",
+            customStatusDescription: "Could not delete the Auth0 log stream",
+          };
+        }
       }
     }
 
     await kv.block.delete([KV_STREAM_ID, KV_AUTH_TOKEN]);
     return { newStatus: "drained", signalUpdates: { logStreamId: null } };
+  },
+
+  schedules: {
+    checkStream: {
+      description:
+        "Reactivates the log stream if Auth0 suspended it, and recreates it if it was deleted",
+      customizable: false,
+      definition: {
+        type: "frequency",
+        frequency: { interval: 15, unit: "minutes" },
+      },
+      onTrigger: async ({ block }) => {
+        const status = block.lifecycle?.status;
+        if (status === "ready" || status === "failed") {
+          lifecycle.sync();
+        }
+      },
+    },
   },
 
   http: {
@@ -270,7 +317,9 @@ export const logStreamSubscription: AppBlock = {
       type: {
         type: "object",
         properties: {
-          logId: nullableString("ID of the log entry"),
+          logId: nullableString(
+            "ID of the log entry. Auth0 may deliver an entry more than once, so use it to drop duplicates",
+          ),
           type: nullableString(
             "Log event type code, e.g. `s`, `f`, `sdu`. See https://auth0.com/docs/deploy-monitor/logs/log-event-type-codes",
           ),
