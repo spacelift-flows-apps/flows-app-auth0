@@ -277,7 +277,8 @@ export async function auth0Request<T = any>(
 /**
  * Pages through an endpoint that uses page/per_page pagination with
  * include_totals=true and returns the collected items. Auth0 caps these
- * endpoints at 1000 results in total.
+ * endpoints at 1000 results in total. `hasMore` is true when results were
+ * left out because of maxResults.
  */
 export async function paginateByPage<T>(
   config: Auth0Config,
@@ -288,10 +289,11 @@ export async function paginateByPage<T>(
     maxResults: number;
     perPage?: number;
   },
-): Promise<{ items: T[]; total: number }> {
+): Promise<{ items: T[]; total: number; hasMore: boolean }> {
   const perPage = Math.min(options.perPage ?? 100, 100);
   const items: T[] = [];
   let total = 0;
+  let exhausted = false;
 
   for (let page = 0; items.length < options.maxResults; page++) {
     const { body } = await auth0Request<any>(config, {
@@ -310,18 +312,23 @@ export async function paginateByPage<T>(
     total = Array.isArray(body) ? pageItems.length : (body?.total ?? 0);
     items.push(...pageItems);
 
-    if (pageItems.length < perPage) break;
-    if (total && items.length >= total) break;
+    if (pageItems.length < perPage || (total && items.length >= total)) {
+      exhausted = true;
+      break;
+    }
   }
 
   return {
     items: items.slice(0, options.maxResults),
     total: Math.max(total, items.length),
+    hasMore: items.length > options.maxResults || !exhausted,
   };
 }
 
 /**
  * Pages through an endpoint that uses checkpoint pagination (from/take).
+ * These endpoints don't report a total; `hasMore` is true when results were
+ * left out because of maxResults.
  */
 export async function paginateByCheckpoint<T>(
   config: Auth0Config,
@@ -331,7 +338,7 @@ export async function paginateByCheckpoint<T>(
     itemsKey: string;
     maxResults: number;
   },
-): Promise<T[]> {
+): Promise<{ items: T[]; hasMore: boolean }> {
   const items: T[] = [];
   let from: string | undefined;
 
@@ -347,10 +354,16 @@ export async function paginateByCheckpoint<T>(
     items.push(...pageItems);
 
     from = Array.isArray(body) ? undefined : body?.next;
-    if (!from || pageItems.length === 0) break;
+    if (!from || pageItems.length === 0) {
+      from = undefined;
+      break;
+    }
   }
 
-  return items.slice(0, options.maxResults);
+  return {
+    items: items.slice(0, options.maxResults),
+    hasMore: items.length > options.maxResults || Boolean(from),
+  };
 }
 
 /** URL-encodes an Auth0 ID (user IDs contain "|"). */

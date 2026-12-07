@@ -24,13 +24,18 @@ export const listRoles: AppBlock = {
       },
       onEvent: async (input) => {
         const config = getAuth0Config(input.app);
-        const { items } = await paginateByPage<any>(config, {
+        const { items, total, hasMore } = await paginateByPage<any>(config, {
           path: "/roles",
           query: { name_filter: input.event.inputConfig.nameFilter },
           itemsKey: "roles",
           maxResults: 1000,
         });
-        await events.emit({ roles: items, count: items.length });
+        await events.emit({
+          roles: items,
+          count: items.length,
+          total,
+          hasMore,
+        });
       },
     },
   },
@@ -42,9 +47,18 @@ export const listRoles: AppBlock = {
         type: "object",
         properties: {
           roles: { type: "array", items: roleSchema },
-          count: { type: "number" },
+          count: { type: "number", description: "Number of roles returned" },
+          total: {
+            type: "number",
+            description: "Total number of matching roles",
+          },
+          hasMore: {
+            type: "boolean",
+            description:
+              "Whether more roles match than were returned (at most 1000)",
+          },
         },
-        required: ["roles", "count"],
+        required: ["roles", "count", "total", "hasMore"],
         additionalProperties: false,
       },
     },
@@ -78,16 +92,20 @@ export const listRoleUsers: AppBlock = {
       onEvent: async (input) => {
         const config = getAuth0Config(input.app);
         const { roleId, maxResults } = input.event.inputConfig;
-        const users = await paginateByCheckpoint<any>(config, {
-          path: `/roles/${encodeId(roleId)}/users`,
-          itemsKey: "users",
-          maxResults: Math.max(Number(maxResults) || 1000, 1),
-        });
+        const { items: users, hasMore } = await paginateByCheckpoint<any>(
+          config,
+          {
+            path: `/roles/${encodeId(roleId)}/users`,
+            itemsKey: "users",
+            maxResults: Math.max(Number(maxResults) || 1000, 1),
+          },
+        );
         await events.emit({
           roleId,
           users,
           userIds: users.map((user: any) => user.user_id),
           count: users.length,
+          hasMore,
         });
       },
     },
@@ -116,9 +134,13 @@ export const listRoleUsers: AppBlock = {
             },
           },
           userIds: { type: "array", items: { type: "string" } },
-          count: { type: "number" },
+          count: { type: "number", description: "Number of users returned" },
+          hasMore: {
+            type: "boolean",
+            description: "Whether the role has more users than Max Results",
+          },
         },
-        required: ["roleId", "users", "userIds", "count"],
+        required: ["roleId", "users", "userIds", "count", "hasMore"],
         additionalProperties: false,
       },
     },
@@ -135,20 +157,24 @@ export const listGroups: AppBlock = {
       config: {
         search: {
           name: "Search",
-          description: "Only return groups whose name or external ID matches.",
+          description:
+            "Only return the group with exactly this name (case-insensitive).",
           type: "string",
           required: false,
         },
       },
       onEvent: async (input) => {
         const config = getAuth0Config(input.app);
-        const groups = await paginateByCheckpoint<any>(config, {
-          path: "/groups",
-          query: { search: input.event.inputConfig.search },
-          itemsKey: "groups",
-          maxResults: 1000,
-        });
-        await events.emit({ groups, count: groups.length });
+        const { items: groups, hasMore } = await paginateByCheckpoint<any>(
+          config,
+          {
+            path: "/groups",
+            query: { search: input.event.inputConfig.search },
+            itemsKey: "groups",
+            maxResults: 1000,
+          },
+        );
+        await events.emit({ groups, count: groups.length, hasMore });
       },
     },
   },
@@ -160,9 +186,14 @@ export const listGroups: AppBlock = {
         type: "object",
         properties: {
           groups: { type: "array", items: groupSchema },
-          count: { type: "number" },
+          count: { type: "number", description: "Number of groups returned" },
+          hasMore: {
+            type: "boolean",
+            description:
+              "Whether there are more groups than were returned (at most 1000)",
+          },
         },
-        required: ["groups", "count"],
+        required: ["groups", "count", "hasMore"],
         additionalProperties: false,
       },
     },
@@ -196,11 +227,14 @@ export const listGroupMembers: AppBlock = {
       onEvent: async (input) => {
         const config = getAuth0Config(input.app);
         const { groupId, maxResults } = input.event.inputConfig;
-        const members = await paginateByCheckpoint<any>(config, {
-          path: `/groups/${encodeId(groupId)}/members`,
-          itemsKey: "members",
-          maxResults: Math.max(Number(maxResults) || 1000, 1),
-        });
+        const { items: members, hasMore } = await paginateByCheckpoint<any>(
+          config,
+          {
+            path: `/groups/${encodeId(groupId)}/members`,
+            itemsKey: "members",
+            maxResults: Math.max(Number(maxResults) || 1000, 1),
+          },
+        );
         await events.emit({
           groupId,
           members,
@@ -208,6 +242,7 @@ export const listGroupMembers: AppBlock = {
             .filter((member: any) => member.member_type !== "group")
             .map((member: any) => member.id),
           count: members.length,
+          hasMore,
         });
       },
     },
@@ -241,9 +276,13 @@ export const listGroupMembers: AppBlock = {
               "IDs of members that are users (nested groups excluded)",
             items: { type: "string" },
           },
-          count: { type: "number" },
+          count: { type: "number", description: "Number of members returned" },
+          hasMore: {
+            type: "boolean",
+            description: "Whether the group has more members than Max Results",
+          },
         },
-        required: ["groupId", "members", "userIds", "count"],
+        required: ["groupId", "members", "userIds", "count", "hasMore"],
         additionalProperties: false,
       },
     },
