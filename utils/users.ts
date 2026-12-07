@@ -1,4 +1,4 @@
-import type { AppBlockInputConfigField, AppContext } from "@slflows/sdk/v1";
+import type { AppContext } from "@slflows/sdk/v1";
 import {
   Auth0Config,
   auth0Request,
@@ -28,49 +28,6 @@ export async function getUserGroups(config: Auth0Config, userId: string) {
     maxResults: 1000,
   });
 }
-
-/**
- * Adds `roles` and/or `groups` arrays to each user. Users are processed one at
- * a time so the extra calls stay within the tenant's rate limit.
- */
-export async function enrichUsers<T extends { user_id: string }>(
-  config: Auth0Config,
-  users: T[],
-  options: { includeRoles?: boolean; includeGroups?: boolean },
-): Promise<T[]> {
-  if (!options.includeRoles && !options.includeGroups) return users;
-
-  const enriched: T[] = [];
-  for (const user of users) {
-    const extra: Record<string, unknown> = {};
-    if (options.includeRoles) {
-      extra.roles = await getUserRoles(config, user.user_id);
-    }
-    if (options.includeGroups) {
-      extra.groups = await getUserGroups(config, user.user_id);
-    }
-    enriched.push({ ...user, ...extra });
-  }
-  return enriched;
-}
-
-export const includeRolesField: AppBlockInputConfigField = {
-  name: "Include Roles",
-  description:
-    "Also fetch each user's roles, including those inherited from groups, and add them as `roles`. Costs one extra API call per user.",
-  type: "boolean",
-  required: false,
-  default: false,
-};
-
-export const includeGroupsField: AppBlockInputConfigField = {
-  name: "Include Groups",
-  description:
-    "Also fetch each user's Auth0 Groups and add them as `groups`. Costs one extra API call per user. Groups must be enabled on the tenant.",
-  type: "boolean",
-  required: false,
-  default: false,
-};
 
 // Short-lived cache so suggestValues doesn't call Auth0 on every keystroke.
 const suggestionCache = new Map<string, { at: number; value: unknown }>();

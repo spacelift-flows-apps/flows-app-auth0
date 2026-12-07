@@ -6,19 +6,12 @@ import {
   paginateByPage,
 } from "../utils/auth0Client";
 import { groupSchema, roleSchema, userSchema } from "../utils/schemas";
-import {
-  enrichUsers,
-  getUser,
-  getUserGroups,
-  getUserRoles,
-  includeGroupsField,
-  includeRolesField,
-} from "../utils/users";
+import { getUser, getUserGroups, getUserRoles } from "../utils/users";
 
 export const searchUsers: AppBlock = {
   name: "Search Users",
   description:
-    'Finds Auth0 users with a Lucene query (e.g. `email:*@example.com`, `app_metadata.department:"sales"`, `last_login:[* TO 2025-01-01]`). Leave the query empty to list all users. Auth0 returns at most 1000 users per search.',
+    'Finds Auth0 users with a Lucene query (e.g. `email:*@example.com`, `app_metadata.department:"sales"`, `last_login:[* TO 2025-01-01]`). Auth0 returns at most 1000 users per search. For roles or groups, fan out with Explode into Get User Roles or Get User Groups.',
   category: "Users",
   inputs: {
     default: {
@@ -26,9 +19,17 @@ export const searchUsers: AppBlock = {
         query: {
           name: "Query",
           description:
-            'Lucene query in Auth0 user search syntax (v3), e.g. `email:"jane@example.com"` or `blocked:true`. Empty lists all users.',
+            'Lucene query in Auth0 user search syntax (v3), e.g. `email:"jane@example.com"` or `blocked:true`. Required unless List All Users is on.',
           type: "string",
           required: false,
+        },
+        listAll: {
+          name: "List All Users",
+          description:
+            "Return every user when the query is empty. Off by default, so a query that ends up empty fails instead of matching the whole tenant.",
+          type: "boolean",
+          required: false,
+          default: false,
         },
         maxResults: {
           name: "Max Results",
@@ -44,24 +45,22 @@ export const searchUsers: AppBlock = {
           type: "string",
           required: false,
         },
-        includeRoles: includeRolesField,
-        includeGroups: includeGroupsField,
       },
       onEvent: async (input) => {
         const config = getAuth0Config(input.app);
-        const { query, maxResults, sort, includeRoles, includeGroups } =
-          input.event.inputConfig;
+        const { maxResults, sort, listAll } = input.event.inputConfig;
+        const query = String(input.event.inputConfig.query ?? "").trim();
+        if (!query && !listAll) {
+          throw new Error(
+            "The query is empty. Turn on List All Users to return every user.",
+          );
+        }
 
-        const { items, total } = await paginateByPage<any>(config, {
+        const { items: users, total } = await paginateByPage<any>(config, {
           path: "/users",
-          query: { q: query, search_engine: "v3", sort },
+          query: { q: query || undefined, search_engine: "v3", sort },
           itemsKey: "users",
           maxResults: Math.min(Math.max(Number(maxResults) || 100, 1), 1000),
-        });
-
-        const users = await enrichUsers(config, items, {
-          includeRoles,
-          includeGroups,
         });
 
         await events.emit({
@@ -103,8 +102,7 @@ export const searchUsers: AppBlock = {
 
 export const getUserBlock: AppBlock = {
   name: "Get User",
-  description:
-    "Gets one Auth0 user by user ID, or by email address. Optionally includes the user's roles and groups.",
+  description: "Gets one Auth0 user by user ID, or by email address.",
   category: "Users",
   inputs: {
     default: {
@@ -119,17 +117,14 @@ export const getUserBlock: AppBlock = {
         email: {
           name: "Email",
           description:
-            "Look up the user by email when no User ID is given. If several users share the email (different connections), the first is returned.",
+            "Look up the user by email when no User ID is given. Case-sensitive. Fails if several users share the email (different connections); use the User ID then.",
           type: "string",
           required: false,
         },
-        includeRoles: includeRolesField,
-        includeGroups: includeGroupsField,
       },
       onEvent: async (input) => {
         const config = getAuth0Config(input.app);
-        const { userId, email, includeRoles, includeGroups } =
-          input.event.inputConfig;
+        const { userId, email } = input.event.inputConfig;
 
         let user: any;
         if (userId) {
@@ -142,16 +137,23 @@ export const getUserBlock: AppBlock = {
           if (!body?.length) {
             throw new Error(`No Auth0 user found with email ${email}`);
           }
+          if (body.length > 1) {
+            const matches = body
+              .map(
+                (match) =>
+                  `${match.user_id} (${match.identities?.[0]?.connection ?? "unknown connection"})`,
+              )
+              .join(", ");
+            throw new Error(
+              `${body.length} Auth0 users have the email ${email}: ${matches}. Use the User ID instead.`,
+            );
+          }
           user = body[0];
         } else {
           throw new Error("Provide either a User ID or an Email");
         }
 
-        const [enriched] = await enrichUsers(config, [user], {
-          includeRoles,
-          includeGroups,
-        });
-        await events.emit(enriched);
+        await events.emit(user);
       },
     },
   },
@@ -266,7 +268,7 @@ export const getUserGroupsBlock: AppBlock = {
 export const setUserBlocked: AppBlock = {
   name: "Block or Unblock User",
   description:
-    "Blocks an Auth0 user so they can no longer log in, or unblocks them. A reversible alternative to deleting the user.",
+    "Blocks an Auth0 user so they can no longer log in, or unblocks them. A reversible alternative to deleting the user. Unblocking doesn't clear blocks from brute-force protection, which Auth0 keeps separately.",
   category: "Users",
   inputs: {
     default: {
@@ -290,7 +292,7 @@ export const setUserBlocked: AppBlock = {
         const { userId, blocked } = input.event.inputConfig;
         const { body } = await auth0Request<any>(config, {
           method: "PATCH",
-          path: `/users/${encodeURIComponent(String(userId).trim())}`,
+          path: `/users/${encodeId(userId)}`,
           body: { blocked: blocked !== false },
         });
         await events.emit(body);

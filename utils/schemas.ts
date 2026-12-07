@@ -80,17 +80,6 @@ export const userSchema: JsonSchema = {
       description: "Metadata the user can edit",
       additionalProperties: true,
     },
-    roles: {
-      type: "array",
-      description: "Roles assigned to the user (only when Include Roles is on)",
-      items: roleSchema,
-    },
-    groups: {
-      type: "array",
-      description:
-        "Groups the user belongs to (only when Include Groups is on)",
-      items: groupSchema,
-    },
   },
   required: ["user_id"],
   additionalProperties: true,

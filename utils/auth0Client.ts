@@ -354,6 +354,8 @@ export async function paginateByCheckpoint<T>(
 }
 
 /** URL-encodes an Auth0 ID (user IDs contain "|"). */
-export function encodeId(id: string): string {
-  return encodeURIComponent(id.trim());
+export function encodeId(id: unknown): string {
+  const trimmed = String(id ?? "").trim();
+  if (!trimmed) throw new Error("The ID is empty");
+  return encodeURIComponent(trimmed);
 }
