@@ -1,4 +1,5 @@
 import { deleteUser } from "./deleteUser";
+import { logStreamSubscription } from "./logStreamSubscription";
 import { managementApiRequest } from "./managementApiRequest";
 import {
   listGroupMembers,
@@ -26,4 +27,5 @@ export const blocks = {
   deleteUser,
   setUserBlocked,
   managementApiRequest,
+  logStreamSubscription,
 } as const;
