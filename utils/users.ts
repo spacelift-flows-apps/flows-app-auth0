@@ -14,19 +14,21 @@ import {
  * users whose roles come from their IdP groups look unprivileged.
  */
 export async function getUserRoles(config: Auth0Config, userId: string) {
-  return paginateByCheckpoint<any>(config, {
+  const { items } = await paginateByCheckpoint<any>(config, {
     path: `/users/${encodeId(userId)}/effective-roles`,
     itemsKey: "roles",
     maxResults: 1000,
   });
+  return items;
 }
 
 export async function getUserGroups(config: Auth0Config, userId: string) {
-  return paginateByCheckpoint<any>(config, {
+  const { items } = await paginateByCheckpoint<any>(config, {
     path: `/users/${encodeId(userId)}/groups`,
     itemsKey: "groups",
     maxResults: 1000,
   });
+  return items;
 }
 
 // Short-lived cache so suggestValues doesn't call Auth0 on every keystroke.
@@ -56,42 +58,69 @@ function filterSuggestions(
   return filtered.slice(0, 50);
 }
 
+/**
+ * Auth0 filters roles by name itself (`name_filter` matches any part of the
+ * name, ignoring case), so roles beyond the first page can be found.
+ */
 export async function suggestRoles(input: {
   app: AppContext;
   searchPhrase?: string;
 }) {
   const config = getAuth0Config(input.app);
-  const roles = await cached(`roles:${config.domain}`, async () => {
+  const search = input.searchPhrase?.trim() ?? "";
+  const roles = await cached(`roles:${config.domain}:${search}`, async () => {
     const { items } = await paginateByPage<any>(config, {
       path: "/roles",
+      query: { name_filter: search || undefined },
       itemsKey: "roles",
-      maxResults: 500,
+      maxResults: 50,
     });
     return items;
   });
   return {
-    suggestedValues: filterSuggestions(
-      roles.map((role: any) => ({
-        label: role.name,
-        value: role.id,
-        description: role.description,
-      })),
-      input.searchPhrase,
-    ),
+    suggestedValues: roles.map((role: any) => ({
+      label: role.name,
+      value: role.id,
+      description: role.description,
+    })),
   };
 }
 
+/**
+ * Auth0's group `search` only matches a whole group name, so filter the first
+ * 500 groups locally for partial matches, and add Auth0's exact match so a
+ * group beyond those 500 is found once its full name is typed.
+ */
 export async function suggestGroups(input: {
   app: AppContext;
   searchPhrase?: string;
 }) {
   const config = getAuth0Config(input.app);
-  const groups = await cached(`groups:${config.domain}`, async () =>
-    paginateByCheckpoint<any>(config, {
-      path: "/groups",
-      itemsKey: "groups",
-      maxResults: 500,
+  const search = input.searchPhrase?.trim() ?? "";
+  const [firstGroups, exactMatches] = await Promise.all([
+    cached(`groups:${config.domain}`, async () => {
+      const { items } = await paginateByCheckpoint<any>(config, {
+        path: "/groups",
+        itemsKey: "groups",
+        maxResults: 500,
+      });
+      return items;
     }),
+    search
+      ? cached(`groups:${config.domain}:${search}`, async () => {
+          const { items } = await paginateByCheckpoint<any>(config, {
+            path: "/groups",
+            query: { search },
+            itemsKey: "groups",
+            maxResults: 50,
+          });
+          return items;
+        })
+      : [],
+  ]);
+  const groups = [...exactMatches, ...firstGroups].filter(
+    (group, index, all) =>
+      all.findIndex((other) => other.id === group.id) === index,
   );
   return {
     suggestedValues: filterSuggestions(
@@ -99,7 +128,7 @@ export async function suggestGroups(input: {
         label: group.name,
         value: group.id,
       })),
-      input.searchPhrase,
+      search,
     ),
   };
 }
